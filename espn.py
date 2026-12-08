@@ -120,6 +120,11 @@ class Game:
     over_under: str = ""             # "48.5"
     away_goals_max: int = 0          # hockey: most goals by one away player
     home_goals_max: int = 0
+    venue: str = ""                  # "Paycor Stadium"
+    indoor: bool = False
+    wx: str = ""                     # stadium weather, "Light snow" (outdoor football and baseball)
+    wx_temp: int = -999
+    note: str = ""                   # "Rose Bowl", "College Football Playoff First Round Game"
 
     @property
     def key(self):
@@ -354,6 +359,13 @@ def parse_event(ev, sport, queries, favs):
     g.home_logo = ht.get("logo") or ""
     g.date = ev.get("date") or ""
     g.network = short_network(comp.get("broadcast") or "")
+    ven = comp.get("venue") or {}
+    g.venue, g.indoor = ascii_text(ven.get("fullName") or ""), bool(ven.get("indoor"))
+    wx = ev.get("weather") or {}
+    if wx and not g.indoor:
+        g.wx = ascii_text(wx.get("displayValue") or "")
+        g.wx_temp = _num(wx.get("temperature"), -999)
+    g.note = ascii_text(((comp.get("notes") or [{}])[0] or {}).get("headline") or "")
 
     st = ev.get("status") or {}
     stype = st.get("type") or {}
