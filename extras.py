@@ -19,9 +19,10 @@ from zoneinfo import ZoneInfo
 
 import cards as C
 import espn
-from espn import SESSION, SPORT_PATHS, ascii_text, fav_matches
+from espn import SPORT_PATHS, ascii_text, fav_matches
 
 REFRESH_S = 30 * 60
+RETRY_S = 2 * 60                # sooner than that when a team list didn't load
 RESULT_DAYS = 8                 # a favorite's last result is shown this long
 NEWS_PER_SPORT = 2
 SITE = "https://site.api.espn.com/apis/site/v2/sports/"
@@ -30,6 +31,7 @@ _lock = threading.Lock()
 _fav_games = []
 _cards = []
 _teams, _favs = [], []
+_known = {}                     # (sport, favs) -> the favorites' team dicts, last time they loaded
 _wake = threading.Event()
 _force = False
 version = 0
@@ -52,7 +54,7 @@ def snapshot():
 
 # ---------------------------------------------------------------------------
 def _json(url, **params):
-    r = SESSION.get(url, params=params, timeout=15)
+    r = espn.get(url, params=params)
     r.raise_for_status()
     return r.json()
 
@@ -180,15 +182,19 @@ def _news(sport, fav_teams):
 
 
 def _refresh():
+    """Fetch everything once; False if a team list didn't load."""
     global _fav_games, _cards, version
+    ok = True
     fav_games, ranks, standings, news = [], [], [], []
     seen_groups = set()
     for sport in _football():
+        key = (sport, tuple(_favs))
         try:
-            favs = _fav_teams(sport)
+            favs = _known[key] = _fav_teams(sport)
         except Exception as e:  # noqa: BLE001
             print(f"[Extras] teams {e}", flush=True)
-            favs = []
+            favs = _known.get(key, [])     # teams hardly ever change: last time's will do
+            ok = False
         for t in favs:
             for what, fn in (("schedule", lambda: fav_games.extend(g for g in _schedule_games(sport, t) if g)),
                              ("standings", lambda: standings.append(_standings(sport, t, seen_groups)))):
@@ -214,19 +220,20 @@ def _refresh():
     global updated_at
     updated_at = time.time()
     print(f"[Extras] {len(fav_games)} favorite games, {len(filler)} filler cards", flush=True)
+    return ok
 
 
 def _loop():
     global _force
-    last = 0.0
+    last, wait = 0.0, REFRESH_S
     while True:
         _wake.wait(timeout=5)
         _wake.clear()
-        if _force or time.time() - last >= REFRESH_S:
+        if _force or time.time() - last >= wait:
             _force = False
             last = time.time()
             try:
-                _refresh()
+                wait = REFRESH_S if _refresh() else RETRY_S
             except Exception as e:  # noqa: BLE001
                 global last_error
                 last_error = str(e)[:120]

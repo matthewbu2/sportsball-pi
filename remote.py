@@ -128,9 +128,9 @@ def _names():
 def _teams(sport):
     """[{name, abbr, logo}] of every team in a sport (ESPN), cached."""
     if sport not in _teams_cache:
-        from espn import SESSION, SPORT_PATHS
-        url = f"https://site.api.espn.com/apis/site/v2/sports/{SPORT_PATHS[sport]}/teams"
-        d = SESSION.get(url, params={"limit": 1000}, timeout=15).json()
+        import espn
+        url = f"https://site.api.espn.com/apis/site/v2/sports/{espn.SPORT_PATHS[sport]}/teams"
+        d = espn.get(url, params={"limit": 1000}).json()
         out = []
         for t in d["sports"][0]["leagues"][0]["teams"]:
             t = t["team"]

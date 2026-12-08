@@ -38,6 +38,22 @@ SESSION = requests.Session()
 SESSION.headers["User-Agent"] = USER_AGENT
 
 
+def get(url, params=None, timeout=15, tries=3):
+    """SESSION.get that survives dropped connections. ESPN closes idle
+    keep-alive connections, so the first request after a pause often dies with
+    "connection reset by peer": try again on a brand-new connection. Timeouts
+    aren't retried (the caller would hang for several times as long)."""
+    for attempt in range(tries):
+        try:
+            if attempt == 0:
+                return SESSION.get(url, params=params, timeout=timeout)
+            return requests.get(url, params=params, timeout=timeout, headers=dict(SESSION.headers))
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+            if attempt == tries - 1 or isinstance(e, requests.Timeout):
+                raise
+            time.sleep(0.5 + attempt)
+
+
 @dataclass
 class Game:
     away_abbr: str = ""
@@ -461,12 +477,12 @@ def fav_conferences(sport, favs):
     url = f"https://site.api.espn.com/apis/site/v2/sports/{SPORT_PATHS[sport]}/teams"
     confs = set()
     try:
-        r = SESSION.get(url, params={"limit": 1000}, timeout=15)
+        r = get(url, params={"limit": 1000})
         r.raise_for_status()
         teams = [t.get("team") or {} for t in r.json()["sports"][0]["leagues"][0]["teams"]]
         for t in teams:
             if t.get("id") and any(fav_matches(t, f) for f in favs):
-                d = SESSION.get(f"{url}/{t['id']}", timeout=15)
+                d = get(f"{url}/{t['id']}")
                 d.raise_for_status()
                 gid = (((d.json().get("team") or {}).get("groups") or {}).get("id"))
                 if gid:
