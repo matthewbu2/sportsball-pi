@@ -11,6 +11,7 @@ runs at a time (both want the screen, the sound and port 8080).
                             setup screens (Wi-Fi hotspot, phone setup) are the
                             classic look's job, so HD lends it the screen
                             while they are needed, and classic gives it back
+    first_pick()         -> one-time move of certain tickers to another look
     fallback(unit)       -> a look's service crashed 5 times in 10 minutes
                             (systemd OnFailure -> sportsball-fallback@.service):
                             mark that version broken and put the other look on
@@ -41,6 +42,9 @@ PREF = os.path.join(HOME, ".config", "sportsball", "look")    # the look the own
 WIFI_STATUS = "/run/sportsball/wifi.json"                      # wifi_setup.py (root side)
 BROKEN = os.path.join(HOME, ".config", "sportsball", "broken.json")  # {look: {"version", "at"}}
 BROKEN_FOR = 24 * 3600            # then try the owner's pick again
+ID_FILE = os.path.join(HOME, ".config", "sportsball", "id")          # status.ticker_id()
+FIRST_PICK = {"1afb95fba10a": "hd"}    # ticker id -> look to move it to if its owner never picked one
+SEEN_BOOT = os.path.join(HOME, ".config", "sportsball", "first-pick-boot")
 SHARED_UNITS = ("sportsball-fallback@.service", "sportsball-status.service", "sportsball-status.timer")
 
 
@@ -161,6 +165,35 @@ def trouble():
     return [LOOKS[k]["label"] for k in installed() if broken(k)]
 
 
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def first_pick():
+    """FIRST_PICK for this ticker: saved as the owner's pick, once, at the
+    first reboot after the update that brought it (switching looks during an
+    update would make the updater think the new version failed). After that
+    the owner's own choice in the remote counts."""
+    name = FIRST_PICK.get(_read(ID_FILE))
+    if not name or name not in installed() or wanted():
+        return
+    boot = _read("/proc/sys/kernel/random/boot_id")
+    seen = _read(SEEN_BOOT)
+    if not seen:
+        with open(SEEN_BOOT, "w") as f:
+            f.write(boot + "\n")
+        return
+    import upstatus
+    if seen == boot or upstatus.busy():
+        return
+    print(f"[Look] first pick for this ticker: {name}", flush=True)
+    _remember(name)
+
+
 _handed = False
 
 
@@ -169,6 +202,10 @@ def handoff(me, cfg):
     global _handed
     if _handed:
         return False
+    try:
+        first_pick()
+    except OSError as e:
+        print(f"[Look] first pick: {e}", flush=True)
     pick = wanted()
     if me == "hd" and setup_needed(cfg) and "classic" in installed():
         print("[Look] setup screens needed: handing the TV to the classic look", flush=True)
