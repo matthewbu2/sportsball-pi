@@ -59,7 +59,7 @@ FEATURES = [   # (setting, label, on = setting True)  -- switches on the Feature
     ("red_zone", "Jump to red-zone drives", True),
     ("saver", "Overnight screensaver", True),
     ("conf_games", "College: your conference's games", True),
-    ("share_status", "Send a daily status report to the maker", True),
+    ("share_status", "Send status reports to the maker", True),
 ]
 
 

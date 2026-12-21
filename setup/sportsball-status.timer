@@ -1,11 +1,14 @@
-# Daily status report (sportsball-status.service): 20 minutes after boot, then
-# every 24 hours. Shared by both looks (same file in both projects).
+# Status reports (sportsball-status.service): 20 minutes after boot (normally the
+# nightly reboot), and in the evening at 21:30 the ticker's own time, after a day
+# of running and with games on. Without reboots, the evening one still comes daily.
+# Shared by both looks (same file in both projects).
 [Unit]
-Description=Sportsball daily status report
+Description=Sportsball status reports
 
 [Timer]
 OnBootSec=20min
 OnUnitActiveSec=24h
+OnCalendar=*-*-* 21:30
 RandomizedDelaySec=10min
 
 [Install]

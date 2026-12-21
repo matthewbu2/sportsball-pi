@@ -1,5 +1,6 @@
-"""Daily status report to the ticker's maker (sportsball-status.timer, and
-right after a crash fallback or an update rollback).
+"""Status report to the ticker's maker: twice a day (sportsball-status.timer,
+after the nightly reboot and in the evening), and right after a crash fallback
+or an update rollback.
 
 On by default; the owner can switch it off on the remote's Features tab
 (setting share_status). What is sent: versions of both looks, which one is
