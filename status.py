@@ -134,9 +134,11 @@ def _log_lines(name, seen, n_err=12, n_upd=4, n_look=4):
     err = [ln for ln in new.splitlines() if ERROR.search(ln)]
     upd = [ln for ln in lines if "[Update]" in ln[:30]]
     look = [ln for ln in lines if "[Look]" in ln[:30]]
+    perf = [ln for ln in lines if "[Perf]" in ln[:30]]
     cut = lambda xs, n: [x[:240] for x in xs[-n:]]   # noqa: E731
     return {"new_errors": len(err), "errors": cut(err, n_err), "updates": cut(upd, n_upd),
-            "look": cut(look, n_look), "last": cut(lines, 3), "since_last_report": bool(mark)}
+            "look": cut(look, n_look), "perf": cut(perf, 6),
+            "last": cut(lines, 3), "since_last_report": bool(mark)}
 
 
 def _local_json(path):
