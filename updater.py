@@ -99,8 +99,7 @@ def _steady():
 
 
 def _swap_in(new_dir, start=True):
-    if os.path.exists(PREV):
-        shutil.rmtree(PREV)
+    upstatus.clear(PREV)
     _move_state(LIVE, new_dir)
     os.replace(LIVE, PREV)
     os.replace(new_dir, LIVE)
@@ -112,8 +111,7 @@ def _swap_in(new_dir, start=True):
 def _roll_back():
     log("new version isn't running steadily; going back")
     bad = os.path.join(HOME, "ticker.bad")
-    if os.path.exists(bad):
-        shutil.rmtree(bad)
+    upstatus.clear(bad)
     _move_state(LIVE, PREV)
     os.replace(LIVE, bad)
     os.replace(PREV, LIVE)
@@ -145,8 +143,7 @@ def ensure_hd(prog=None):
         blob = requests.get(HD_URL + "/" + meta["file"], timeout=180).content
     _verify(meta, blob)
     tmp = HD_DIR + ".new"
-    if os.path.exists(tmp):
-        shutil.rmtree(tmp)
+    upstatus.clear(tmp)
     with tarfile.open(fileobj=io.BytesIO(blob)) as tf:
         tf.extractall(tmp, filter="data")
     try:
@@ -237,8 +234,7 @@ def run(force=False, prog=None):
     prog.step("verify", "Checking the signature")
     _verify(meta, blob)
     prog.step("install", "Installing")
-    if os.path.exists(NEW):
-        shutil.rmtree(NEW)
+    upstatus.clear(NEW)
     with tarfile.open(fileobj=io.BytesIO(blob)) as tf:
         tf.extractall(NEW, filter="data")
     if current_version(NEW) != meta["version"]:

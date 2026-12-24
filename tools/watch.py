@@ -7,9 +7,10 @@
     tools/watch.sh --remove     stop checking
 
 Problems: no report for a day and a half, too hot, a look benched for
-crashing, effects reduced because the Pi is too slow, and any other line of
-the health table the ticker itself marked as bad (memory, scores, disk...).
-Those lines and the heat are looked up in every report of the last day, so a
+crashing, a look whose last two updates failed, effects reduced because the
+Pi is too slow, and any other line of the health table the ticker itself
+marked as bad (memory, scores, disk...). The health lines, the slowness and
+the heat are looked up in every report of the last day, so a
 good report from the night doesn't hide a bad evening. The same problem is
 announced again only after a week; a ticker that's back online is mentioned once.
 """
@@ -51,9 +52,24 @@ def hottest(r):
     return max(r.get("temp_c") or 0, float(m.group(1)) if m else 0)
 
 
+def update_trouble(look):
+    """The error if this look's last two updates both failed (one alone is
+    usually the network), else None. look = a report's looks[name]."""
+    ends = []
+    for line in (look.get("log") or {}).get("updates") or []:
+        msg = line.partition("[Update] ")[2]
+        if msg.startswith("failed: "):
+            ends.append(msg[len("failed: "):])
+        elif "going back" in msg:
+            ends.append("the new version didn't run steadily")
+        elif msg.startswith(("up to date", "now running")) or re.match(r"installed \d", msg):
+            ends.append(None)
+    return ends[-1] if len(ends) >= 2 and ends[-1] and ends[-2] else None
+
+
 def problems(reports):
     """{ticker id + kind: (ticker, sentence)} from each ticker's reports of the
-    last day (crashing and slowness: only its latest one)."""
+    last day (crashing and updates: only its latest one)."""
     latest, recent, out = {}, {}, {}
     for r in reports:                      # oldest first
         latest[r["id"]] = r
@@ -67,7 +83,6 @@ def problems(reports):
             ago = f"{h / 24:.0f} days" if h >= 48 else f"{h:.0f} hours"
             out[tid + ":silent"] = (name, f"No report for {ago}. Is it plugged in and online?")
             continue                       # the rest of an old report says nothing about today
-        rows = {k: v for k, v, _ok in health_rows(r)}
         day = recent.get(tid, [r])
         c = max(map(hottest, day))
         if c >= HOT_C:
@@ -75,8 +90,12 @@ def problems(reports):
         for look, v in (r.get("looks") or {}).items():
             if v.get("broken"):
                 out[f"{tid}:broken:{look}"] = (name, f"The {look} look keeps crashing; it switched to the other one.")
-        if "falling behind" in rows.get("Effects", ""):
-            out[tid + ":slow"] = (name, "Too slow for all the effects, so some are switched off.")
+            err = update_trouble(v)
+            if err:
+                out[f"{tid}:update:{look}"] = (name, f"The {look} look can't update (still {v.get('version')}): {err}")
+        for one in day:
+            if any(k == "Effects" and "falling behind" in str(v) for k, v, _ok in health_rows(one)):
+                out[tid + ":slow"] = (name, f"Too slow for all the effects, so some were switched off ({when(one)}).")
         if not isinstance(r.get("health"), list):
             out[tid + ":remote"] = (name, "Its web remote didn't answer, so the ticker may not be running.")
         for one in day:                    # a later failure of the same line replaces an earlier one

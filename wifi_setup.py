@@ -22,10 +22,15 @@ import os
 import pwd
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
+
+# This runs as root from the ticker's folder: a root-owned __pycache__ in there
+# can't be deleted by the updater (which runs as the ticker's user).
+sys.dont_write_bytecode = True
 
 IFACE = "wlan0"
 AP_CON = "sportsball-setup"

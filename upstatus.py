@@ -14,11 +14,15 @@ Restart notice: files the root side runs (Wi-Fi setup, account/rename)
 are only reloaded at boot, so an update that changes them sets a marker for
 this boot (reboot.json); apt's /run/reboot-required counts too. Both clear
 themselves after a reboot.
+
+clear() removes an old version's folder for the updaters, also when root has
+left files in it that this user can't delete.
 """
 
 import hashlib
 import json
 import os
+import shutil
 import time
 
 DIR = os.path.expanduser("~/.config/sportsball")
@@ -162,6 +166,33 @@ def reboot_reasons():
     if os.path.exists("/run/reboot-required"):
         out.append("System updates are installed and finish on a restart.")
     return out
+
+
+# ---------------------------------------------------------------- old versions
+def clear(d):
+    """Get folder d out of the way. The root Wi-Fi service used to leave a
+    root-owned __pycache__ in the folder it runs from, and this user can't
+    delete what is in there; but it may rename d (its parent is our home), so
+    whatever can't be deleted (a few KB) goes to d.stuck, d.stuck2, ..."""
+    if not os.path.lexists(d):
+        return
+    shutil.rmtree(d, ignore_errors=True)
+    if not os.path.lexists(d):
+        return
+    n, aside = 1, d + ".stuck"
+    while os.path.lexists(aside):
+        n += 1
+        aside = f"{d}.stuck{n}"
+    os.replace(d, aside)
+    print(f"[Update] {d} holds files only root can delete; moved them to {aside}", flush=True)
+
+
+def undeletable(d):
+    """Some folder in d has contents this user can't delete."""
+    for sub, dirs, files in os.walk(d):
+        if (dirs or files) and not os.access(sub, os.W_OK | os.X_OK):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- the button

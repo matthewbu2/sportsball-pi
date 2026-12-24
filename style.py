@@ -20,6 +20,9 @@ runs at a time (both want the screen, the sound and port 8080).
     ensure_units(here)   -> install the shared unit files (fallback, status
                             report) and switch the status timer on; called by
                             both looks at start, so old updaters needn't know
+    unstick(here)        -> clear away the switched-off look's previous version
+                            if root's files in it block that look's updater
+                            (versions before 2026-12-24 fail on it every night)
 
 The same file is in both projects; keep them identical.
 """
@@ -283,6 +286,24 @@ def ensure_units(here):
             subprocess.run(sc + ["enable", "--now", "sportsball-status.timer"], capture_output=True)
     except Exception as e:  # noqa: BLE001
         print(f"[Look] shared units: {e!r}", flush=True)
+    unstick(here)
+
+
+def unstick(here):
+    """See the module doc. Only the look that is off: its previous version is
+    a leftover, while the running look may still need its own to roll back."""
+    try:
+        import upstatus
+        run = upstatus.read()
+        for name, look in LOOKS.items():
+            prev = look["dir"] + ".prev"
+            if (os.path.realpath(look["dir"]) == os.path.realpath(here) or _enabled(name)
+                    or (run.get("state") == "running" and run.get("look") == name)):
+                continue
+            if upstatus.undeletable(prev):
+                upstatus.clear(prev)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Look] unstick: {e!r}", flush=True)
 
 
 def switch_to(name, remember=True):
