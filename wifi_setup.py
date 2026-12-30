@@ -6,7 +6,11 @@ that join are sent to the setup page (all DNS answers point at the Pi, so
 the phone's captive-portal popup opens it; otherwise browse to
 http://10.42.0.1). Picking a network and entering its password connects the
 Pi and brings the ticker back. A wrong password reopens the hotspot with
-an error.
+an error; networks saved earlier are kept.
+
+While the hotspot waits, the saved networks are tried again every RETRY_S
+(unless someone is using the setup page), so a router that was only away for
+a while doesn't leave the ticker on the setup screen.
 
 The ticker shows the instructions on the TV while this runs: the state
 goes to STATUS (JSON) for main.py to read.
@@ -20,6 +24,7 @@ import html
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
@@ -38,6 +43,9 @@ AP_SSID = "Sportsball-Setup"
 AP_URL = "http://10.42.0.1"
 OFFLINE_S = 120
 FIRST_WAIT_S = 25           # no network saved yet: open the hotspot almost right away
+RETRY_S = 300               # hotspot open: try the saved networks again this often...
+IDLE_S = 300                # ...but only when nobody has opened the setup page for this long
+AUTO_S = 20                 # how long NetworkManager gets to rejoin a saved network by itself
 STATUS = "/run/sportsball/wifi.json"
 DEFAULT_TZ = {"", "UTC", "Etc/UTC", "Europe/London"}    # what a fresh Raspberry Pi OS image says
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,6 +54,8 @@ _networks = []
 _error = ""
 _first = False
 _done = threading.Event()
+_busy = threading.Lock()    # held while joining: the page's thread and the retries take turns
+_page_at = 0.0              # when the setup page was last asked for
 
 
 def nmcli(*args, timeout=40):
@@ -67,11 +77,22 @@ def connected():
     return False
 
 
-def saved_wifi():
-    """Any Wi-Fi network saved (from the setup page, or Raspberry Pi Imager's settings)."""
-    _, out, _ = nmcli("-t", "-f", "TYPE,NAME", "con", "show")
-    return any(line.startswith("802-11-wireless:") and line.split(":", 1)[1] != AP_CON
-               for line in out.splitlines())
+def saved_networks():
+    """[(uuid, ssid)] of the saved Wi-Fi networks (from the setup page, or
+    Raspberry Pi Imager's settings), without our own hotspot."""
+    _, out, _ = nmcli("-t", "-f", "UUID,TYPE,NAME", "con", "show")
+    nets = []
+    for line in out.splitlines():
+        uuid, kind, name = (line.split(":", 2) + ["", ""])[:3]
+        if kind == "802-11-wireless" and name != AP_CON:
+            nets.append((uuid, nmcli("-e", "no", "-g", "802-11-wireless.ssid", "con", "show", uuid)[1]))
+    return nets
+
+
+def on_network(uuids):
+    """wlan0 is up on one of these saved networks."""
+    _, out, _ = nmcli("-t", "-f", "UUID,DEVICE,STATE", "con", "show", "--active")
+    return any(line == f"{u}:{IFACE}:activated" for line in out.splitlines() for u in uuids)
 
 
 def auto_timezone():
@@ -143,6 +164,8 @@ def scan():
         sig = int(parts[1] or 0)
         if ssid != AP_SSID and sig > seen.get(ssid, (-1, ""))[0]:
             seen[ssid] = (sig, parts[2])
+    if not seen and _networks:      # right after the hotspot a scan can come back empty
+        return
     _networks = sorted(((s, sig, sec) for s, (sig, sec) in seen.items()), key=lambda n: -n[1])
 
 
@@ -166,23 +189,79 @@ def hotspot_down():
     nmcli("con", "delete", AP_CON)
 
 
+def add_network(ssid, password):
+    """Saves a new profile for ssid. Returns (uuid, error).
+    Not `nmcli dev wifi connect`: with a profile for that network already saved, it
+    tries to edit that one, and fails if the scan list is empty (as it is just after
+    the hotspot) - while NetworkManager has already joined with the saved one."""
+    sec = next((n[2] for n in _networks if n[0] == ssid), None)
+    args = ["con", "add", "type", "wifi", "ifname", IFACE, "con-name", ssid, "ssid", ssid]
+    if sec is None:                       # typed in: maybe a hidden network
+        args += ["802-11-wireless.hidden", "yes"]
+    if password:                          # wpa-psk covers WPA2 and WPA3
+        args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+    elif sec and "OWE" in sec:
+        args += ["wifi-sec.key-mgmt", "owe"]
+    code, out, err = nmcli(*args)
+    m = re.search(r"\(([0-9a-f]{8}-[0-9a-f-]{27})\) successfully added", out)
+    return (m.group(1), "") if code == 0 and m else ("", err or out or "could not save the network")
+
+
 def try_join(ssid, password):
     """Drops the hotspot and joins ssid. True on success."""
     global _error
     write_status("joining", network=ssid)
-    hotspot_down()
-    time.sleep(2)
-    args = ["dev", "wifi", "connect", ssid, "ifname", IFACE]
-    if password:
-        args += ["password", password]
-    code, out, err = nmcli(*args, timeout=60)
-    if code == 0 and connected():
-        print(f"[WiFi] joined {ssid}", flush=True)
-        _error = ""
-        return True
-    _error = f"Couldn't join {ssid}: {err or out or 'no answer'}"
+    old = [u for u, s in saved_networks() if s == ssid]
+    new = ""
+    if password or not old:               # no password typed + a saved one: use that
+        new, err = add_network(ssid, password)
+    if new or (old and not password):
+        hotspot_down()
+        time.sleep(2)
+        for uuid in [new] if new else old:
+            _, out, err = nmcli("-w", "60", "con", "up", "uuid", uuid, timeout=75)
+            if on_network([uuid]):
+                print(f"[WiFi] joined {ssid}", flush=True)
+                _error = ""
+                if new:                   # replaces what was saved for this network
+                    for u in old:
+                        nmcli("con", "delete", "uuid", u)
+                return True
+            err = err or out
+        if new:
+            nmcli("con", "delete", "uuid", new)   # don't keep a profile with a bad password
+    if "psk: property is invalid" in err:
+        err = "a Wi-Fi password has 8 to 63 characters"
+    elif "Secrets were required" in err or "could not be found" in err:
+        # NetworkManager says "not found" for a wrong password on WPA3, too
+        err = "wrong password, or the network is out of reach"
+    _error = f"Couldn't join {ssid}: {err or 'no answer'}"
     print(f"[WiFi] {_error}", flush=True)
-    nmcli("con", "delete", ssid)   # don't keep a profile with a bad password
+    return False
+
+
+def retry_saved():
+    """Closes the hotspot for a moment to try the saved networks. True once online;
+    otherwise the hotspot is open again."""
+    nets = saved_networks()
+    if not nets:
+        return False
+    hotspot_down()
+    end = time.monotonic() + AUTO_S
+    while time.monotonic() < end:         # NetworkManager usually does it by itself
+        time.sleep(2)
+        if connected():
+            break
+    else:
+        scan()
+        seen = {n[0] for n in _networks}
+        for uuid, ssid in nets:
+            if ssid in seen and not connected():
+                nmcli("-w", "45", "con", "up", "uuid", uuid, timeout=60)
+    if connected():
+        print("[WiFi] back on a saved network", flush=True)
+        return True
+    hotspot_up()
     return False
 
 
@@ -210,6 +289,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        global _page_at
+        _page_at = time.monotonic()
         # Every URL (phones probe /generate_204, /hotspot-detect.html...) gets
         # the setup page, which makes the captive-portal popup appear.
         opts = "".join(f'<option value="{html.escape(s)}">{html.escape(s)} ({sig}%)</option>'
@@ -218,6 +299,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, _PAGE.replace("@OPTS@", opts).replace("@ERR@", err).encode())
 
     def do_POST(self):
+        global _page_at
+        _page_at = time.monotonic()
         n = int(self.headers.get("Content-Length") or 0)
         form = parse_qs(self.rfile.read(n).decode(), keep_blank_values=True)
         ssid = (form.get("other", [""])[0] or form.get("ssid", [""])[0]).strip()
@@ -233,23 +316,41 @@ class _Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _join(ssid, password):
         time.sleep(1)
-        if try_join(ssid, password):
-            _done.set()
-        else:
-            hotspot_up()
+        with _busy:
+            if _done.is_set():
+                return
+            if try_join(ssid, password):
+                _done.set()
+            else:
+                hotspot_up()
 
     def log_message(self, *args):
         pass
 
 
 def portal():
-    """Hotspot + setup page until a network is joined."""
+    """Hotspot + setup page until a network is joined, or a saved one (or the
+    cable) works again."""
+    global _error
     _done.clear()
     scan()
     hotspot_up()
     srv = ThreadingHTTPServer(("", 80), _Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    _done.wait()
+    tried_at = time.monotonic()
+    while not _done.wait(5):
+        with _busy:
+            if _done.is_set():
+                break
+            now = time.monotonic()
+            if connected():                  # a cable was plugged in
+                hotspot_down()
+                _done.set()
+            elif now - tried_at >= RETRY_S and now - _page_at >= IDLE_S:
+                if retry_saved():
+                    _done.set()
+                tried_at = time.monotonic()
+    _error = ""
     srv.shutdown()
     srv.server_close()
 
@@ -280,7 +381,7 @@ def main():
                 fix_mdns_name()
         else:
             offline_since = offline_since or time.monotonic()
-            _first = not saved_wifi()
+            _first = not saved_networks()
             if time.monotonic() - offline_since >= (FIRST_WAIT_S if _first else OFFLINE_S):
                 print("[WiFi] offline, starting setup portal" + (" (first setup)" if _first else ""), flush=True)
                 portal()
